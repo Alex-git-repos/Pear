@@ -8,7 +8,12 @@ const { readFile } = require("fs/promises");
 const { RewriteContent, GetFrontend } = require("./Inject.js");
 
 // Hop-by-hop / encoding headers that must not be forwarded as-is
-const STRIP_REQUEST_HEADERS = [`host`, `connection`, `accept-encoding`];
+// referer / sec-fetch-* describe the Pear frontend, not the browser visiting the target site; forwarding them
+// makes the traffic look automated. (origin is dropped for GET/HEAD only, see DispatchProxyCall.)
+const STRIP_REQUEST_HEADERS = [
+    `host`, `connection`, `accept-encoding`,
+    `referer`, `sec-fetch-site`, `sec-fetch-mode`, `sec-fetch-dest`, `sec-fetch-user`,
+];
 const STRIP_RESPONSE_HEADERS = [
     `content-encoding`,
     `content-length`,
@@ -186,6 +191,7 @@ async function DispatchProxyCall(Request, Response)
     {
         delete ForwardHeaders[Header];
     }
+    if (Request.method === "GET" || Request.method === "HEAD") delete ForwardHeaders.origin;
     // Do not leak our session cookie to the target site
     if (ForwardHeaders.cookie)
     {
