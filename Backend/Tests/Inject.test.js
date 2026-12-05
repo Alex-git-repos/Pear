@@ -106,3 +106,72 @@ test("shim: injected once into <head>, parses, and cannot terminate its own <scr
   assert.ok(!Shim.includes("<!--"));
   assert.doesNotThrow(() => new Function(Shim));
 });
+
+// Runs the real shim against a minimal fake browser, to check how it reacts to script-started navigations.
+function RunShimWithNavigation(Destination, Overrides = {}) {
+  const vm = require("node:vm");
+  const Listeners = [];
+  const Assigned = [];
+  const Fn = () => {};
+  const Proto = () => ({querySelectorAll: Fn, querySelector: Fn, getElementById: Fn, getElementsByClassName: Fn,
+    closest: Fn, matches: Fn, setAttribute: Fn});
+  const Sandbox = {
+    URL, Symbol, Object, Array, Map, WeakSet, Set, Promise, String, JSON, TextEncoder, DataView, BigInt,
+    Element: {prototype: Proto()},
+    Document: {prototype: Proto()},
+    DocumentFragment: {prototype: Proto()},
+    MutationObserver: class { observe() {} },
+    document: {},
+    // The page being shown is https://example.com/dir/page.html, wrapped by https://front.example/Main.html
+    location: {
+      href: "https://front.example/Main.html?resource_uri=" + encodeURIComponent("https://example.com/dir/page.html"),
+      origin: "https://front.example",
+      assign: (Url) => Assigned.push(Url)
+    },
+    addEventListener: Fn,
+    navigation: {addEventListener: (Type, Listener) => Listeners.push([Type, Listener])}
+  };
+  Sandbox.window = Sandbox;
+  vm.createContext(Sandbox);
+  vm.runInContext(BuildShim("https://example.com/dir/page.html"), Sandbox);
+  const Navigate = Listeners.find(([Type]) => Type === "navigate")[1];
+  let Prevented = false;
+  Navigate({
+    cancelable: true, hashChange: false, formData: null, downloadRequest: null, navigationType: "push",
+    destination: {url: Destination}, preventDefault: () => { Prevented = true; }, ...Overrides
+  });
+  return {Prevented, Assigned};
+}
+
+test("shim: location.href = '/search?q=x' stays in the proxy, resolved against the proxied page's origin", () => {
+  const {Prevented, Assigned} = RunShimWithNavigation("https://front.example/search?q=cats+dogs&source=js");
+  assert.ok(Prevented);
+  assert.equal(Assigned.length, 1);
+  const Wrapped = new URL(Assigned[0]);
+  assert.equal(Wrapped.origin + Wrapped.pathname, "https://front.example/Main.html");
+  assert.equal(Wrapped.searchParams.get("resource_uri"), "https://example.com/search?q=cats+dogs&source=js");
+});
+
+test("shim: navigating to another site is wrapped like a link would be", () => {
+  const {Prevented, Assigned} = RunShimWithNavigation("https://other.example/page?x=1");
+  assert.ok(Prevented);
+  assert.equal(new URL(Assigned[0]).searchParams.get("resource_uri"), "https://other.example/page?x=1");
+});
+
+test("shim: Main.html, the backend, reloads, #fragments, downloads and forms are not touched", () => {
+  const Untouched = [
+    ["https://front.example/Main.html?resource_uri=https%3A%2F%2Fexample.com%2F", {}],
+    ["https://backend.example/api/proxy?content_url=https%3A%2F%2Fexample.com%2Fa.pdf", {}],
+    ["https://front.example/search?q=x", {navigationType: "reload"}],
+    ["https://front.example/search?q=x", {navigationType: "traverse"}],
+    ["https://front.example/Main.html#a", {hashChange: true}],
+    ["https://front.example/search?q=x", {downloadRequest: "file.txt"}],
+    ["https://front.example/search?q=x", {formData: {}}],
+    ["https://front.example/search?q=x", {cancelable: false}],
+    ["mailto:someone@example.com", {}]
+  ];
+  for(const [Url, Overrides] of Untouched) {
+    const {Prevented, Assigned} = RunShimWithNavigation(Url, Overrides);
+    assert.ok(!Prevented && Assigned.length === 0, Url + " " + JSON.stringify(Overrides));
+  }
+});

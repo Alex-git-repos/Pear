@@ -527,6 +527,35 @@ function ShimMain(C) {
     };
   }
 
+  // Navigations that scripts start: location.href = ..., location.assign(), location.replace().
+  // These cannot be patched (Location is unforgeable), and a relative URL such as "/search?q=x" would resolve
+  // against [frontend]/Main.html instead of the proxied page, leaving the proxy for a 404 on the frontend host
+  // (Google does this for suggestion clicks, Enter with suggestions open, tabs, ...). The Navigation API reports
+  // them before they happen, so they are cancelled and re-issued as [frontend]/Main.html?resource_uri=<target>.
+  //  - same origin as the frontend: nothing but Main.html lives there, so the path belongs to the proxied site
+  //  - another origin: a plain external page, wrapped like a link would be
+  // Left alone: Main.html itself, the backend, reloads / history traversal, #fragment changes, downloads and
+  // form submissions (a GET form is already sent to Main.html by PrepareForm; a POST body cannot be carried).
+  if (window.navigation && typeof window.navigation.addEventListener === "function") {
+    window.navigation.addEventListener("navigate", function (Ev) {
+      try {
+        if (!Ev.cancelable || Ev.hashChange || Ev.formData || Ev.downloadRequest !== null) return;
+        if (Ev.navigationType !== "push" && Ev.navigationType !== "replace") return;
+        var D = new URL(Ev.destination.url);
+        if (D.protocol !== "http:" && D.protocol !== "https:") return;
+        if (D.origin + D.pathname === C.Main) return; // already wrapped
+        if (D.href.indexOf(C.Proxy) === 0 || D.origin === new URL(C.Proxy).origin) return; // our backend
+        var Target = D.origin === location.origin
+          ? new URL(D.pathname + D.search + D.hash, CurrentTarget()).href
+          : D.href;
+        var Wrapped = P(Target, true);
+        if (Wrapped === Target) return; // not rewritable, let the browser carry on
+        Ev.preventDefault();
+        location.assign(Wrapped);
+      } catch (E) {}
+    });
+  }
+
   // el.href = ..., img.src = ..., form.action = ...
   [["HTMLAnchorElement", "href", true], ["HTMLAreaElement", "href", true], ["HTMLLinkElement", "href"],
    ["HTMLImageElement", "src"], ["HTMLScriptElement", "src"], ["HTMLIFrameElement", "src"],

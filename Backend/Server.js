@@ -125,6 +125,18 @@ function RemoveCookie(CookieHeader, Name)
         .trim();
 }
 
+// A proxied site's cookie is stored for the BACKEND's host, not the site's own. "Domain=.google.com" would make the
+// browser discard it (the backend is not a subdomain of it), and the frontend and backend are different sites, so
+// only a Secure, SameSite=None cookie is stored and sent back on the frontend's requests. Without this, consent and
+// session cookies (Google's SOCS / AEC, ...) never stick and the site keeps showing its consent / "sorry" pages.
+function NormalizeSetCookie(Cookie)
+{
+    const Parts = Cookie.split(`;`).map((Part) => Part.trim()).filter(Boolean);
+    const Kept = Parts.filter((Part, Index) => Index === 0 || !/^(domain|samesite|secure)\s*(=|$)/i.test(Part));
+    Kept.push(`Secure`, `SameSite=None`);
+    return Kept.join(`; `);
+}
+
 async function ReadJsonBody(Request, Limit)
 {
     const Chunks = [];
@@ -210,7 +222,7 @@ async function DispatchProxyCall(Request, Response)
     delete ResponseHeaders[`set-cookie`];
     const SetCookies = RawSetCookies.filter(
         (Cookie) => !Cookie.trim().startsWith(`${SESSION_COOKIE}=`)
-    );
+    ).map(NormalizeSetCookie);
     if (SetCookies.length > 0) ResponseHeaders[`set-cookie`] = SetCookies;
 
     // After redirects the final URL differs from the requested one; relative URLs must resolve against the final one
