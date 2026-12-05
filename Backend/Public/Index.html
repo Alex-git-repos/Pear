@@ -313,13 +313,17 @@
         alert("Failed to reach the Pear backend.");
         return false;
       }
-      if (!PearApiResponse.ok) {
+      const Body = await PearApiResponse.text();
+      // An error status from the target site (Google's 429 "unusual traffic" page, a 404 page, ...) usually still
+      // carries a page worth showing. Only an error without an HTML body is reported as an alert.
+      const IsHtml = /html/i.test(PearApiResponse.headers.get("content-type") || "");
+      if (!PearApiResponse.ok && !(IsHtml && Body.trim() !== "")) {
         alert(`Proxy request failed (${PearApiResponse.status})`);
         return false;
       }
 
       // Replaces the whole document, including the landing page.
-      document.documentElement.innerHTML = await PearApiResponse.text();
+      document.documentElement.innerHTML = Body;
 
       function ReparseScripts(Root = document) {
         for (const Old of Root.querySelectorAll("script")) {
